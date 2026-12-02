@@ -179,7 +179,8 @@ class Window(QWidget):
         # preferences (menu-bar icon)
         self.popup = self.settings.value("popup", "auto")                  # "auto" | "click"
         self.delay = float(self.settings.value("delay", 2.0))              # seconds of pause; 0 = ⌃⌥T only
-        self.follow = self.settings.value("follow", True, type=bool)       # sit next to the text field
+        self.place = self.settings.value("place", "icon")                  # "icon" | "field" | "fixed"
+        self.tray = None                                                   # set by main(): icon position
         self.current_lang = self.settings.value("lang", "粤语")
         if self.current_lang not in LANGS:
             self.current_lang = "粤语"
@@ -377,7 +378,7 @@ class Window(QWidget):
                 return
             if not self.isVisible() and self.popup == "auto" and not self.dismissed:
                 self.show_near()
-            elif self.isVisible() and self.follow:
+            elif self.isVisible() and self.place == "field":
                 self.show_near(move_only=True)  # another field / app / window: follow it
             if self.isVisible() and self.delay > 0 and text != self.translated_text:
                 self.set_status("输入中…停顿后翻译")
@@ -397,9 +398,21 @@ class Window(QWidget):
 
     # ---------------------------------------------------------------- placement
     def show_near(self, move_only=False):
-        """Show the card just below the focused text field (above it if there is no room),
-        on whatever Space / full-screen app you are in."""
-        frame = macos.focused_frame() if self.follow else None
+        """Show the card on whatever Space / full-screen app you are in, placed by self.place:
+        "icon"  under the 粵 menu-bar icon (top right if the icon is hidden behind the notch),
+        "field" just below the focused text field (above it if there is no room),
+        "fixed" where you last dragged it."""
+        if self.place == "icon":
+            if not move_only:
+                self.place_under_icon()
+                self.show_card()
+            return
+        if self.place == "fixed":
+            if not move_only:
+                self.restore_position()
+                self.show_card()
+            return
+        frame = macos.focused_frame()
         if frame:
             x, y, w, h = frame
             if move_only and self.anchor and abs(self.anchor[0] - x) < 30 and abs(self.anchor[1] - y) < 30:
@@ -413,9 +426,27 @@ class Window(QWidget):
             self.move(left, int(max(top, g.top() + 8)))
         elif move_only:
             return
+        self.show_card()
+
+    def show_card(self):
         if not self.isVisible():
             self.show()
         macos.float_everywhere(self.winId())
+
+    def place_under_icon(self):
+        self.adjustSize()
+        geo = self.tray.geometry() if self.tray else None
+        if geo is not None and geo.isValid() and geo.width() > 0 and geo.x() >= 0:
+            screen = QGuiApplication.screenAt(geo.center()) or QGuiApplication.primaryScreen()
+            g = screen.availableGeometry()
+            left = geo.center().x() - self.width() // 2
+        else:  # icon hidden (notch) or unknown: top right of the screen you are working on
+            from PyQt6.QtGui import QCursor
+            screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+            g = screen.availableGeometry()
+            left = g.right() - self.width() - 12
+        left = min(max(left, g.left() + 8), g.right() - self.width() - 8)
+        self.move(left, g.top() + 6)
 
     def summon(self):
         """Menu-bar icon / hotkey: show the card for the field you are in and translate now."""
@@ -563,10 +594,8 @@ class Tray(QSystemTrayIcon):
         group("弹出方式", [("有输入时自动弹出", "auto"), ("点击图标才弹出", "click")], win.popup, self.set_popup)
         group("什么时候翻译", [("停止输入 1 秒后", 1.0), ("停止输入 2 秒后（适合本机模型）", 2.0),
                               ("停止输入 4 秒后", 4.0), ("只在按 ⌃⌥T 时", 0.0)], win.delay, self.set_delay)
-        a = m.addAction("窗口跟随输入框")
-        a.setCheckable(True)
-        a.setChecked(win.follow)
-        a.toggled.connect(self.set_follow)
+        group("窗口位置", [("菜单栏图标下方", "icon"), ("输入框旁边", "field"), ("我拖到哪就在哪", "fixed")],
+              win.place, self.set_place)
         m.addSeparator()
         self.engine = m.addAction("")
         self.engine.setEnabled(False)
@@ -593,9 +622,11 @@ class Tray(QSystemTrayIcon):
         self.win.delay = v
         self.win.settings.setValue("delay", v)
 
-    def set_follow(self, v):
-        self.win.follow = v
-        self.win.settings.setValue("follow", v)
+    def set_place(self, v):
+        self.win.place = v
+        self.win.settings.setValue("place", v)
+        if self.win.isVisible():
+            self.win.show_near()
 
     def set_login(self, on):
         try:
@@ -619,6 +650,7 @@ def main():
         defaults.setDouble_forKey_(420.0, "NSStatusItem Preferred Position Item-0")
     tray = Tray(w)
     tray.show()
+    w.tray = tray
     # opened again from Launchpad / Finder while running (e.g. the icon is hidden): show the card
     app.applicationStateChanged.connect(
         lambda st: w.summon() if st == Qt.ApplicationState.ApplicationActive and not w.isVisible() else None)
