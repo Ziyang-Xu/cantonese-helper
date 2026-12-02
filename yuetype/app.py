@@ -1,11 +1,18 @@
-"""粤提示 — floating helper: translate what you type into Cantonese (with Jyutping), French or German."""
+"""粤提示 — menu-bar helper: translate what you type into Cantonese (with Jyutping), French or German.
+
+The card pops up next to the text field you are typing in (any app, any Space, also over
+full-screen apps) and translates once you stop typing, so a slow local model isn't fed every
+half-typed draft. Menu-bar icon: pop-up mode (automatic / only on click), when to translate
+(after a 1 / 2 / 4 s pause, or only with ⌃⌥T), follow the text field, open at login.
+"""
 import sys
 import threading
+import time
 
 import ToJyutping
 from AppKit import NSApplication
 from PyQt6.QtCore import QObject, QPoint, QRect, QRectF, QSettings, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QAction, QActionGroup, QColor, QFont, QFontMetrics, QGuiApplication, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -13,8 +20,10 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLayout,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
+    QSystemTrayIcon,
     QVBoxLayout,
     QWidget,
 )
@@ -149,6 +158,7 @@ class Window(QWidget):
             Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.FramelessWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.settings = QSettings("yuetype", "yuetype")
 
@@ -161,8 +171,15 @@ class Window(QWidget):
         self.result = ""
         self.target_pid = None  # app whose input we read last (WhatsApp etc.)
         self.last_seen = None
-        self.pending = False
+        self.changed_at = 0.0         # when the watched text last changed
+        self.translated_text = None   # last text sent for translation
+        self.dismissed = False        # closed with ✕: don't pop up again until the field is emptied
+        self.anchor = None            # frame of the text field the card sits next to
         self.ignore_text = None
+        # preferences (menu-bar icon)
+        self.popup = self.settings.value("popup", "auto")                  # "auto" | "click"
+        self.delay = float(self.settings.value("delay", 2.0))              # seconds of pause; 0 = ⌃⌥T only
+        self.follow = self.settings.value("follow", True, type=bool)       # sit next to the text field
         self.current_lang = self.settings.value("lang", "粤语")
         if self.current_lang not in LANGS:
             self.current_lang = "粤语"
@@ -180,12 +197,8 @@ class Window(QWidget):
             self.lang_group.addButton(b)
             header.addWidget(b)
         header.addStretch()
-        self.auto = _btn("跟随", "toggle", tip="自动跟随其他软件的输入框（WhatsApp 不支持，请用 ⌃⌥T）", checkable=True)
-        self.auto.setChecked(self.settings.value("auto", True, type=bool))
-        self.auto.toggled.connect(lambda v: self.settings.setValue("auto", v))
-        header.addWidget(self.auto)
-        b_close = _btn("✕", "icon", tip="退出")
-        b_close.clicked.connect(QApplication.quit)
+        b_close = _btn("✕", "icon", tip="收起（这条输入不再弹出；退出请用菜单栏图标）")
+        b_close.clicked.connect(self.dismiss)
         header.addWidget(b_close)
 
         # ---- source text
@@ -251,7 +264,7 @@ class Window(QWidget):
 
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.poll_focused)
-        self.poll.start(700)
+        self.poll.start(350)
 
         self.restore_position()
 
@@ -342,8 +355,8 @@ class Window(QWidget):
 
     # ---------------------------------------------------------------- auto-follow (Accessibility)
     def poll_focused(self):
-        if not self.auto.isChecked():
-            return
+        if self.popup == "click" and not self.isVisible():
+            return  # click mode: nothing to watch while the card is closed
         try:
             text, pid = macos.read_focused_text()
         except Exception as ex:  # an uncaught exception in a Qt timer slot aborts the whole app
@@ -352,15 +365,69 @@ class Window(QWidget):
         if text is None or pid in (None, macos.MY_PID):
             return
         text = text.strip()
-        if text == self.ignore_text:
+        now = time.monotonic()
+        if text != self.last_seen:  # you are typing
+            self.last_seen, self.changed_at = text, now
+            if not text:
+                self.dismissed = False
+                if self.isVisible() and self.popup == "auto":
+                    QTimer.singleShot(1500, self.hide_if_empty)  # message sent / field cleared
+                return
+            if text == self.ignore_text:
+                return
+            if not self.isVisible() and self.popup == "auto" and not self.dismissed:
+                self.show_near()
+            elif self.isVisible() and self.follow:
+                self.show_near(move_only=True)  # another field / app / window: follow it
+            if self.isVisible() and self.delay > 0 and text != self.translated_text:
+                self.set_status("输入中…停顿后翻译")
             return
-        if text != self.last_seen:
-            self.last_seen = text
-            self.pending = True  # wait one more tick so we only translate once you pause typing
-            return
-        if self.pending and text:
-            self.pending = False
+        # unchanged since the last poll: translate once you have paused long enough
+        if (text and self.delay > 0 and self.isVisible() and now - self.changed_at >= self.delay
+                and text != self.translated_text and text != self.ignore_text):
             self.on_captured(text, pid)
+
+    def hide_if_empty(self):
+        if not self.last_seen and self.isVisible() and not self.underMouse():
+            self.hide()
+
+    def dismiss(self):
+        self.dismissed = True
+        self.hide()
+
+    # ---------------------------------------------------------------- placement
+    def show_near(self, move_only=False):
+        """Show the card just below the focused text field (above it if there is no room),
+        on whatever Space / full-screen app you are in."""
+        frame = macos.focused_frame() if self.follow else None
+        if frame:
+            x, y, w, h = frame
+            if move_only and self.anchor and abs(self.anchor[0] - x) < 30 and abs(self.anchor[1] - y) < 30:
+                return
+            self.anchor = frame
+            self.adjustSize()
+            screen = QGuiApplication.screenAt(QPoint(int(x + 5), int(y + 5))) or QGuiApplication.primaryScreen()
+            g = screen.availableGeometry()
+            top = y + h + 8 if y + h + 8 + self.height() <= g.bottom() else y - self.height() - 8
+            left = min(max(int(x), g.left() + 8), g.right() - self.width() - 8)
+            self.move(left, int(max(top, g.top() + 8)))
+        elif move_only:
+            return
+        if not self.isVisible():
+            self.show()
+        macos.float_everywhere(self.winId())
+
+    def summon(self):
+        """Menu-bar icon / hotkey: show the card for the field you are in and translate now."""
+        self.dismissed = False
+        try:
+            text, pid = macos.read_focused_text()
+        except Exception:
+            text, pid = None, None
+        self.show_near()
+        if text and text.strip() and pid not in (None, macos.MY_PID):
+            self.last_seen, self.changed_at = text.strip(), time.monotonic()
+            self.on_captured(text.strip(), pid)
 
     # ---------------------------------------------------------------- hotkeys (background threads)
     def hk_capture(self):
@@ -395,6 +462,9 @@ class Window(QWidget):
     def on_captured(self, text, pid):
         if pid and pid != macos.MY_PID:
             self.target_pid = pid
+        if not self.isVisible():
+            self.dismissed = False
+            self.show_near()
         self.src.setPlainText(text[:MAX_CHARS])
         self.do_translate()
 
@@ -403,6 +473,7 @@ class Window(QWidget):
         if not text:
             return
         self.req_id += 1
+        self.translated_text = text
         rid, lang = self.req_id, self.current_lang
         self.set_status("翻译中…")
 
@@ -456,14 +527,97 @@ class Window(QWidget):
         ).start()
 
 
+# ---------------------------------------------------------------- menu-bar icon
+def tray_icon() -> QIcon:
+    pm = QPixmap(44, 44)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QColor("black"))
+    p.setFont(QFont("PingFang HK", 30, QFont.Weight.DemiBold))
+    p.drawText(pm.rect(), Qt.AlignmentFlag.AlignCenter, "粵")
+    p.end()
+    icon = QIcon(pm)
+    icon.setIsMask(True)  # template image: macOS draws it white on a dark menu bar
+    return icon
+
+
+class Tray(QSystemTrayIcon):
+    def __init__(self, win: "Window"):
+        super().__init__(tray_icon())
+        self.win = win
+        self.setToolTip("粤提示")
+        m = self.menu = QMenu()
+        m.addAction("显示并翻译当前输入  ⌃⌥T", win.summon)
+        m.addSeparator()
+
+        def group(title, options, current, on_pick):
+            sub = m.addMenu(title)
+            g = QActionGroup(sub)
+            for label, value in options:
+                a = QAction(label, sub, checkable=True, checked=(value == current))
+                a.triggered.connect(lambda _=False, v=value: on_pick(v))
+                g.addAction(a)
+                sub.addAction(a)
+
+        group("弹出方式", [("有输入时自动弹出", "auto"), ("点击图标才弹出", "click")], win.popup, self.set_popup)
+        group("什么时候翻译", [("停止输入 1 秒后", 1.0), ("停止输入 2 秒后（适合本机模型）", 2.0),
+                              ("停止输入 4 秒后", 4.0), ("只在按 ⌃⌥T 时", 0.0)], win.delay, self.set_delay)
+        a = m.addAction("窗口跟随输入框")
+        a.setCheckable(True)
+        a.setChecked(win.follow)
+        a.toggled.connect(self.set_follow)
+        m.addSeparator()
+        self.engine = m.addAction("")
+        self.engine.setEnabled(False)
+        self.login = m.addAction("开机启动")
+        self.login.setCheckable(True)
+        self.login.toggled.connect(self.set_login)
+        m.addSeparator()
+        m.addAction("退出粤提示", QApplication.quit)
+        m.aboutToShow.connect(self.refresh)
+        self.setContextMenu(m)
+
+    def refresh(self):
+        self.engine.setText(f"翻译引擎：{ENGINE_NAMES[current_engine()]}")
+        self.login.blockSignals(True)
+        self.login.setChecked(macos.login_item_enabled())
+        self.login.setEnabled(bool(macos.app_bundle()) or macos.login_item_enabled())
+        self.login.blockSignals(False)
+
+    def set_popup(self, v):
+        self.win.popup = v
+        self.win.settings.setValue("popup", v)
+
+    def set_delay(self, v):
+        self.win.delay = v
+        self.win.settings.setValue("delay", v)
+
+    def set_follow(self, v):
+        self.win.follow = v
+        self.win.settings.setValue("follow", v)
+
+    def set_login(self, on):
+        try:
+            macos.set_login_item(on)
+        except Exception as ex:
+            print(f"[login] {ex}", flush=True)
+            self.refresh()
+
+
 def main():
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)  # the card hides; the app lives in the menu bar
     NSApplication.sharedApplication().setActivationPolicy_(1)  # accessory: no Dock icon
     w = Window()
+    tray = Tray(w)
+    tray.show()
 
+    who = "粤提示" if macos.app_bundle() else "你的终端"
     if not macos.ensure_accessibility():
         w.set_status("⚠️ 需要辅助功能权限")
-        print("⚠️ 请在 系统设置 → 隐私与安全性 → 辅助功能 里允许你的终端，然后重启", flush=True)
+        tray.showMessage("粤提示需要权限", f"系统设置 → 隐私与安全性 → 辅助功能 和 输入监控：允许「{who}」。允许后会自动生效。")
+        print(f"⚠️ 请在 系统设置 → 隐私与安全性 → 辅助功能 / 输入监控 里允许「{who}」", flush=True)
 
     macos.refresh_layout()  # main thread; keep it fresh in case the keyboard layout changes
     layout_timer = QTimer()
@@ -474,10 +628,21 @@ def main():
     tap = macos.HotkeyTap({("t", M): w.hk_capture, ("r", M): w.hk_replace, ("s", M): w.hk_speak})
     if not tap.start():
         w.set_status("⚠️ 快捷键不可用")
-        print("⚠️ 全局快捷键不可用：需要辅助功能 / 输入监控权限", flush=True)
+        print("⚠️ 全局快捷键暂不可用：等待 辅助功能 / 输入监控 权限", flush=True)
+
+        def retry():  # permissions granted later: start the hotkeys without a restart
+            if tap.start():
+                retry_timer.stop()
+                w.set_status("")
+                print("✓ 全局快捷键已启用", flush=True)
+
+        retry_timer = QTimer()
+        retry_timer.timeout.connect(retry)
+        retry_timer.start(3000)
 
     print(f"翻译引擎: {ENGINE_NAMES[current_engine()]}", flush=True)
-    w.show()
+    if not macos.app_bundle():
+        w.show()  # started from a terminal: show the card once so it can be found
     sys.exit(app.exec())
 
 

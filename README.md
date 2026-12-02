@@ -4,6 +4,22 @@
 
 A small floating macOS helper that translates what you type into Cantonese (with Jyutping ruby), French or German, and can paste the result back into the app you were typing in.
 
+## 用法
+
+- 粤提示常驻在**菜单栏**，图标是「粵」。
+- 在任何软件的输入框里打字，它会弹到**输入框下方**。切换软件、切换桌面、进入全屏都会跟过来。
+- **等你停下来再翻译**：你打字时不翻译，停顿约 2 秒后才翻译。这样不会让本机模型把没打完的半句也翻一遍。
+- 点 ✕ 会收起窗口，这条输入不会再弹出；退出请用菜单栏图标里的「退出」。
+
+菜单栏图标里可以设置：
+
+| 设置 | 选项 |
+|---|---|
+| 弹出方式 | 有输入时自动弹出（默认）/ 点击图标才弹出 |
+| 什么时候翻译 | 停止输入 1 秒 / 2 秒 / 4 秒后，或只在按 `⌃⌥T` 时 |
+| 窗口跟随输入框 | 开 / 关 |
+| 开机启动 | 开 / 关 |
+
 ## 功能
 
 - **读取**正在输入的文字（`⌃⌥T`）：通过 macOS 辅助功能读取当前输入框的内容，也可以直接在小窗里输入。
@@ -30,7 +46,7 @@ A small floating macOS helper that translates what you type into Cantonese (with
 tools/translategemma_server.sh      # 第一次运行会下载约 6.7 GB 的模型
 ```
 
-它会在 `http://127.0.0.1:8090` 启动 [mlx-lm](https://github.com/ml-explore/mlx-lm) 服务，加载 [TranslateGemma 12B](https://huggingface.co/mlx-community/translategemma-12b-it-4bit)（4-bit）。服务开着时粤提示会自动使用它，不需要任何配置。
+如果装了 [双语阅读器](https://github.com/Ziyang-Xu/bilingual-reader) 的菜单栏应用，它已经在 8090 端口提供按需加载的 TranslateGemma 服务（空闲 15 分钟后自动释放内存），粤提示会直接用它，不用另外启动。否则运行上面的脚本，它会在 `http://127.0.0.1:8090` 启动 [mlx-lm](https://github.com/ml-explore/mlx-lm) 服务，加载 [TranslateGemma 12B](https://huggingface.co/mlx-community/translategemma-12b-it-4bit)（4-bit）。服务开着时粤提示会自动使用它，不需要任何配置。
 
 TranslateGemma 的官方语言列表里没有粤语，但只要在提示词里写明要翻成 "Cantonese (yue)"，它就会写出地道的口语粤语，例如：
 
@@ -66,7 +82,16 @@ uv sync --extra pron    # 再加上发音练习（PyTorch、wav2vec2）
 uv run yuetype
 ```
 
-第一次运行时，系统会要求授予「辅助功能」权限（读取和替换输入框）和「输入监控」权限（全局快捷键），在「系统设置 → 隐私与安全性」里打开即可。
+做成应用（开机自启、菜单栏常驻、不需要命令行）：
+
+```bash
+tools/install_app.sh
+open ~/Applications/粤提示.app
+```
+
+第一次运行时，系统会要求授予「辅助功能」权限（读取和替换输入框）和「输入监控」权限（全局快捷键）。
+- 在「系统设置 → 隐私与安全性」里允许「粤提示」，允许后会自动生效，不需要重启。
+- 如果之前是用终端运行的，应用需要重新授权一次。
 
 ## 目录
 
@@ -76,7 +101,7 @@ yuetype/translate.py  翻译引擎（百度 / 微软 / 本机 TranslateGemma / G
 yuetype/macos.py      全局快捷键、读取与写回输入框、剪贴板、朗读
 yuetype/keymap.py     按当前键盘布局换算按键（AZERTY 下 ⌘A 不会变成 ⌘Q）
 yuetype/pron.py       发音识别（wav2vec2-BERT 粤拼模型）
-tools/                TranslateGemma 服务脚本、输入框替换方式的诊断脚本
+tools/                安装成应用（install_app.sh）、TranslateGemma 服务脚本、图标、诊断脚本
 vendor/               wav2vec2bert-jyutping（git 子模块，上游仓库）
 ```
 

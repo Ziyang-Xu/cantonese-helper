@@ -20,7 +20,12 @@ from ApplicationServices import (
     AXUIElementGetPid,
     AXUIElementSetAttributeValue,
     AXValueCreate,
+    AXValueGetValue,
     kAXFocusedUIElementAttribute,
+    kAXPositionAttribute,
+    kAXSizeAttribute,
+    kAXValueCGPointType,
+    kAXValueCGSizeType,
     kAXRoleAttribute,
     kAXSelectedTextAttribute,
     kAXSelectedTextRangeAttribute,
@@ -87,6 +92,79 @@ def read_focused_text():
     if err or not isinstance(val, str):
         return None, pid
     return str(val), pid
+
+
+def focused_frame():
+    """Screen frame (x, y, w, h; top-left origin like Qt) of the focused element, or None."""
+    sysw = AXUIElementCreateSystemWide()
+    err, el = AXUIElementCopyAttributeValue(sysw, kAXFocusedUIElementAttribute, None)
+    if err or el is None:
+        return None
+    e1, pos = AXUIElementCopyAttributeValue(el, kAXPositionAttribute, None)
+    e2, size = AXUIElementCopyAttributeValue(el, kAXSizeAttribute, None)
+    if e1 or e2 or pos is None or size is None:
+        return None
+    ok1, p = AXValueGetValue(pos, kAXValueCGPointType, None)
+    ok2, sz = AXValueGetValue(size, kAXValueCGSizeType, None)
+    if not (ok1 and ok2):
+        return None
+    return float(p.x), float(p.y), float(sz.width), float(sz.height)
+
+
+def float_everywhere(win_id) -> bool:
+    """Make a Qt window visible on every Space and above full-screen apps, without taking focus.
+    `win_id` is QWidget.winId() (an NSView pointer). Call after the window is shown."""
+    import objc
+    from AppKit import (
+        NSStatusWindowLevel,
+        NSWindowCollectionBehaviorCanJoinAllSpaces,
+        NSWindowCollectionBehaviorFullScreenAuxiliary,
+    )
+    view = objc.objc_object(c_void_p=int(win_id))
+    win = view.window() if view is not None else None
+    if win is None:
+        return False
+    win.setCollectionBehavior_(NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary)
+    win.setLevel_(NSStatusWindowLevel)
+    win.setHidesOnDeactivate_(False)
+    return True
+
+
+# ---------------------------------------------------------------- open at login
+AGENT_ID = "io.github.ziyang-xu.yuetype"
+AGENT = os.path.expanduser(f"~/Library/LaunchAgents/{AGENT_ID}.plist")
+
+
+def app_bundle():
+    """The .app we were started from (its launcher exports the path), else None."""
+    return os.environ.get("YUETYPE_APP")
+
+
+def login_item_enabled() -> bool:
+    return os.path.exists(AGENT)
+
+
+def set_login_item(on: bool):
+    """A LaunchAgent that opens the app at login through LaunchServices (so macOS sees the app,
+    and the Accessibility permission granted to it applies)."""
+    if not on:
+        subprocess.run(["launchctl", "bootout", f"gui/{os.getuid()}", AGENT], capture_output=True)
+        if os.path.exists(AGENT):
+            os.remove(AGENT)
+        return
+    bundle = app_bundle()
+    if not bundle:
+        raise RuntimeError("只有从 粤提示.app 启动时才能设置开机启动")
+    os.makedirs(os.path.dirname(AGENT), exist_ok=True)
+    with open(AGENT, "w") as f:
+        f.write(f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>{AGENT_ID}</string>
+  <key>ProgramArguments</key><array><string>/usr/bin/open</string><string>-g</string><string>{bundle}</string></array>
+  <key>RunAtLoad</key><true/>
+</dict></plist>
+""")
 
 
 def frontmost_pid():
