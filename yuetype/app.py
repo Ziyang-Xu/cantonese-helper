@@ -610,8 +610,18 @@ def main():
     app.setQuitOnLastWindowClosed(False)  # the card hides; the app lives in the menu bar
     NSApplication.sharedApplication().setActivationPolicy_(1)  # accessory: no Dock icon
     w = Window()
+    # MacBook menu bars are short (the notch): new icons go to the far left and are the first to be
+    # hidden. Start next to the system icons unless the user has ⌘-dragged it already. (Qt's status
+    # item has the default autosave name "Item-0".)
+    from Foundation import NSUserDefaults
+    defaults = NSUserDefaults.standardUserDefaults()
+    if defaults.objectForKey_("NSStatusItem Preferred Position Item-0") is None:
+        defaults.setDouble_forKey_(420.0, "NSStatusItem Preferred Position Item-0")
     tray = Tray(w)
     tray.show()
+    # opened again from Launchpad / Finder while running (e.g. the icon is hidden): show the card
+    app.applicationStateChanged.connect(
+        lambda st: w.summon() if st == Qt.ApplicationState.ApplicationActive and not w.isVisible() else None)
 
     who = "粤提示" if macos.app_bundle() else "你的终端"
     if not macos.ensure_accessibility():
