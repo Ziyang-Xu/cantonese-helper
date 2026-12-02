@@ -1,0 +1,20 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# macOS / editors
+.DS_Store
+.idea/
+.vscode/
+
+# local config and secrets (API keys live in ~/.config/yuetype/config.json, never in the repo)
+.env
+*.local.json
+config.json

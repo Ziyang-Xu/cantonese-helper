@@ -1,0 +1,3 @@
+[submodule "vendor/wav2vec2bert-jyutping"]
+	path = vendor/wav2vec2bert-jyutping
+	url = https://github.com/hon9kon9ize/wav2vec2bert-jyutping

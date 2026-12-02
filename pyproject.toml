@@ -1,0 +1,30 @@
+[project]
+name = "yuetype"
+version = "0.1.0"
+description = "粤提示: a floating macOS helper that translates what you type into Cantonese (with Jyutping), French or German"
+requires-python = ">=3.12"
+dependencies = [
+    "opencc-python-reimplemented>=0.1.7",
+    "pyobjc-framework-applicationservices>=13.1",
+    "pyobjc-framework-cocoa>=13.1",
+    "pyobjc-framework-quartz>=13.1",
+    "pyqt6>=6.12.1",
+    "tojyutping>=3.2.0",
+]
+
+[project.scripts]
+yuetype = "yuetype.app:main"
+
+[project.optional-dependencies]
+pron = [
+    "librosa>=1.0.1",
+    "pycantonese>=5.0.0",
+    "sounddevice>=0.5.6",
+    "soundfile>=0.14.0",
+    "torch>=2.15.0",
+    "transformers>=4.46,<4.48",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
