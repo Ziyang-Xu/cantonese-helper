@@ -180,6 +180,8 @@ class Window(QWidget):
         self.popup = self.settings.value("popup", "auto")                  # "auto" | "click"
         self.delay = float(self.settings.value("delay", 2.0))              # seconds of pause; 0 = ⌃⌥T only
         self.place = self.settings.value("place", "icon")                  # "icon" | "field" | "fixed"
+        self.auto_close = float(self.settings.value("auto_close", 30.0))   # s without activity -> hide; 0 = never
+        self.touched = 0.0                                                 # last input / result / mouse activity
         self.tray = None                                                   # set by main(): icon position
         self.current_lang = self.settings.value("lang", "粤语")
         if self.current_lang not in LANGS:
@@ -266,6 +268,9 @@ class Window(QWidget):
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.poll_focused)
         self.poll.start(350)
+        self.idle = QTimer(self)
+        self.idle.timeout.connect(self.close_if_idle)
+        self.idle.start(1000)
 
         self.restore_position()
 
@@ -387,6 +392,26 @@ class Window(QWidget):
         if (text and self.delay > 0 and self.isVisible() and now - self.changed_at >= self.delay
                 and text != self.translated_text and text != self.ignore_text):
             self.on_captured(text, pid)
+
+    def close_if_idle(self):
+        """No new input, no new result and no mouse on the card for a while: put it away
+        (it comes back by itself the next time you type)."""
+        if not self.isVisible() or self.auto_close <= 0 or self.underMouse():
+            return
+        if time.monotonic() - max(self.changed_at, self.touched) > self.auto_close:
+            self.hide()
+
+    def enterEvent(self, e):
+        self.touched = time.monotonic()
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self.touched = time.monotonic()
+        super().leaveEvent(e)
+
+    def showEvent(self, e):
+        self.touched = time.monotonic()
+        super().showEvent(e)
 
     def hide_if_empty(self):
         if not self.last_seen and self.isVisible() and not self.underMouse():
@@ -520,6 +545,7 @@ class Window(QWidget):
     def on_translated(self, rid, result):
         if rid != self.req_id:
             return  # a newer request is in flight
+        self.touched = time.monotonic()  # give you time to read it before auto-close
         self.result = result
         self.empty.hide()
         self.ruby.setToolTip(f"由{ENGINE_NAMES[current_engine()]}翻译")
@@ -596,6 +622,8 @@ class Tray(QSystemTrayIcon):
                               ("停止输入 4 秒后", 4.0), ("只在按 ⌃⌥T 时", 0.0)], win.delay, self.set_delay)
         group("窗口位置", [("菜单栏图标下方", "icon"), ("输入框旁边", "field"), ("我拖到哪就在哪", "fixed")],
               win.place, self.set_place)
+        group("没有输入时自动收起", [("10 秒后", 10.0), ("30 秒后", 30.0), ("1 分钟后", 60.0), ("不自动收起", 0.0)],
+              win.auto_close, self.set_auto_close)
         m.addSeparator()
         self.engine = m.addAction("")
         self.engine.setEnabled(False)
@@ -621,6 +649,10 @@ class Tray(QSystemTrayIcon):
     def set_delay(self, v):
         self.win.delay = v
         self.win.settings.setValue("delay", v)
+
+    def set_auto_close(self, v):
+        self.win.auto_close = v
+        self.win.settings.setValue("auto_close", v)
 
     def set_place(self, v):
         self.win.place = v
